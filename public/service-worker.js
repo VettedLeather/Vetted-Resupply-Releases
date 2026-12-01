@@ -1,4 +1,4 @@
-const CACHE = 'vetted-resupply-shell-2.19.1';
+const CACHE = 'vetted-resupply-shell-2.19.2';
 const PREFIX = 'vetted-resupply-shell-';
 const CORE = ['/', '/manifest.webmanifest', '/assets/vetted-resupply-icon.png'];
 self.addEventListener('install', event => {
