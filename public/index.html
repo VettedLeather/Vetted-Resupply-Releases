@@ -251,7 +251,7 @@ nav button.active{background:#fff;color:#000;border-color:#fff}
 
 
 <body>
-<header style="position:relative"><div class="brand-home" onclick="go('dashboard')" title="Go to dashboard"><img class="brand-logo" src="/assets/vetted-resupply-logo.png" alt="Vetted Resupply"></div><div class="brand-motto">Built for growth and efficiency</div><div class="brand-version">Version 2.17.3 • Mobile-ready + inventory resupply</div><button class="exit-app" onclick="shutdownApp()">Exit</button></header><nav id="nav"></nav><main id="app"></main>
+<header style="position:relative"><div class="brand-home" onclick="go('dashboard')" title="Go to dashboard"><img class="brand-logo" src="/assets/vetted-resupply-logo.png" alt="Vetted Resupply"></div><div class="brand-motto">Built for growth and efficiency</div><div class="brand-version">Web build 2.19.1 • Mobile-ready + inventory resupply</div><button class="exit-app" onclick="shutdownApp()">Exit</button></header><div style="text-align:center;padding:8px"><button id="vr-cloud-indicator" onclick="go('account')">Cloud: checking…</button></div><nav id="nav"></nav><main id="app"></main>
 <div id="modal" class="modal"><div id="box" class="box"></div></div>
 <script>
 
@@ -262,14 +262,14 @@ let SERVER_BACKUP_READY=false;
 let db=JSON.parse(localStorage.getItem(K)||"null")||starter;
 const PAGE_KEY=K+"_page";
 const FILTER_KEY=K+"_filters";
-const validPages=["dashboard","products","hardware","suppliers","orders","purchasing","inventory","shopify","locations","backup"];
+const validPages=["dashboard","products","hardware","suppliers","orders","purchasing","inventory","shopify","locations","backup","account"];
 const NAV_KEY=K+"_nav_order";
 const LOCATION_KEY=K+"_active_location";
 let activeLocationId=localStorage.getItem(LOCATION_KEY)||"";
 const DEFAULT_NAV_PAGES=[
   ["dashboard","Dashboard"],["products","Products"],["hardware","Supplies"],
   ["suppliers","Suppliers"],["orders","Orders"],["purchasing","Purchasing"],
-  ["inventory","Inventory"],["shopify","Shopify"],["locations","Locations"],["backup","Backup"]
+  ["inventory","Inventory"],["shopify","Shopify"],["locations","Locations"],["backup","Backup"],["account","Account"]
 ];
 let tab=validPages.includes(localStorage.getItem(PAGE_KEY))?localStorage.getItem(PAGE_KEY):"dashboard";
 let pageFilters=(()=>{try{return JSON.parse(localStorage.getItem(FILTER_KEY)||"{}")}catch(e){return {}}})();
@@ -414,6 +414,8 @@ function vrApplyCloudWorkspace(candidate,revision,reason){
 // Global sync badge refresher. Defined early so Cloud Account actions can safely
 // refresh status even before the Locations renderer has initialized later helpers.
 window.vrRefreshSyncBadge=function(){
+  const indicator=document.getElementById('vr-cloud-indicator');
+  if(indicator){const c=VR_CLOUD_STATUS; indicator.textContent=!navigator.onLine?"Cloud: offline":!c?"Cloud: status unavailable":!c.signedIn?"Cloud: not signed in":!c.businessId?"Cloud: no business selected":"Cloud: "+VR_SYNC_STATUS;}
   const el=document.getElementById('vr-sync-status'); if(!el)return;
   const configured=!!VR_SYNC_CONFIG?.configured, enabled=!!VR_SYNC_CONFIG?.enabled;
   el.textContent=enabled&&configured?VR_SYNC_STATUS:(configured?'Configured, paused':'Not configured');
@@ -900,6 +902,7 @@ function render(){
   const pages=getNavPages();
   if(!validPages.includes(tab))tab="dashboard";
   $("nav").innerHTML=locationSelectorHtml()+`<div class="nav-pages">${pages.map(([key,label])=>`<button draggable="true" data-page="${key}" class="nav-page-btn ${tab===key?"active":""}" onclick="go('${key}')" ondragstart="navDragStart(event)" ondragend="navDragEnd(event)" ondragover="navDragOver(event)">${label}</button>`).join("")}</div>`;
+  window.vrRefreshSyncBadge?.();
   if(tab==="purchasing"){purchasing();return}
   if(tab==="inventory"){
     if(typeof window.v2Inventory==="function"){window.v2Inventory();return}
@@ -913,6 +916,7 @@ function render(){
     if(typeof window.v2Backup==="function"){window.v2Backup();return}
     return;
   }
+  if(tab==="account"){$("app").innerHTML=`<h1>Account</h1>${cloudAccountCardHtml()}<div class="card"><p>Before reconnecting a disconnected device, export its local data using Backup. Do not create a new business to reconnect an existing account.</p><button onclick="go('backup')">Open Backup</button></div>`;return}
   if(tab==="locations"){locationsPage();return}
   const fn=({dashboard,products,hardware,suppliers,orders})[tab]||dashboard;
   $("app").innerHTML=fn();
@@ -2670,7 +2674,9 @@ if(location.hostname === "app.vettedresupply.com") return;
 })();
 
 
+window.addEventListener("online",()=>window.vrRefreshSyncBadge?.());
+window.addEventListener("offline",()=>window.vrRefreshSyncBadge?.());
 </script><script>
-if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1')){window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));}
+if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1')){window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js',{updateViaCache:'none'}).catch(()=>{}));}
 </script>
 </body></html>
