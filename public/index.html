@@ -251,7 +251,7 @@ nav button.active{background:#fff;color:#000;border-color:#fff}
 
 
 <body>
-<header style="position:relative"><div class="brand-home" onclick="go('dashboard')" title="Go to dashboard"><img class="brand-logo" src="/assets/vetted-resupply-logo.png" alt="Vetted Resupply"></div><div class="brand-motto">Built for growth and efficiency</div><div class="brand-version">Web build 2.19.2 • Mobile-ready + inventory resupply</div><button class="exit-app" onclick="shutdownApp()">Exit</button></header><div style="text-align:center;padding:8px"><button id="vr-cloud-indicator" onclick="go('account')">Cloud: checking…</button></div><nav id="nav"></nav><main id="app"></main>
+<header style="position:relative"><div class="brand-home" onclick="go('dashboard')" title="Go to dashboard"><img class="brand-logo" src="/assets/vetted-resupply-logo.png" alt="Vetted Resupply"></div><div class="brand-motto">Built for growth and efficiency</div><div class="brand-version">Web build 2.19.3 • Mobile-ready + inventory resupply</div><button class="exit-app" onclick="shutdownApp()">Exit</button></header><div style="text-align:center;padding:8px"><button id="vr-cloud-indicator" onclick="go('account')">Cloud: checking…</button></div><nav id="nav"></nav><main id="app"></main>
 <div id="modal" class="modal"><div id="box" class="box"></div></div>
 <script>
 
@@ -259,7 +259,20 @@ const K="vetted_resupply_v2_1";
 const starter={suppliers:[],hardware:[],products:[],orders:[],settings:{companyName:""}};
 const INITIAL_LOCAL_DATA_PRESENT=!!localStorage.getItem(K);
 let SERVER_BACKUP_READY=false;
-let db=JSON.parse(localStorage.getItem(K)||"null")||starter;
+// Hosted build: never load the old unscoped working copy.
+let db=structuredClone(starter);
+let VR_UNLOCKED=false, VR_AUTH_BUSY=false, VR_OWNER='', VR_DRAFT_KEY='';
+function vrIdentity(c){return c?.signedIn&&c.email&&c.businessId?JSON.stringify([c.email.toLowerCase(),c.businessId]):'';}
+function vrDraft(){if(!VR_DRAFT_KEY)throw new Error('No verified workspace');localStorage.setItem(VR_DRAFT_KEY,JSON.stringify({db,revision:VR_CLOUD_REVISION,savedAt:new Date().toISOString()}));}
+function vrLock(message){
+  VR_UNLOCKED=false; clearInterval(VR_CLOUD_POLL_TIMER); clearTimeout(VR_CLOUD_PUSH_TIMER);
+  VR_CLOUD_STATUS=null; VR_CLOUD_REVISION=null; VR_OWNER=''; VR_DRAFT_KEY='';
+  VR_CLOUD_DIRTY=false; VR_CLOUD_CONFLICT=false; db=structuredClone(starter);
+  clearTimeout(supplyAutosaveTimer); currentEditingSupplyId=null;
+  $('modal').classList.remove('show'); $('box').innerHTML='';
+  tab='account'; VR_SYNC_STATUS=message||'Locked'; render();
+}
+
 const PAGE_KEY=K+"_page";
 const FILTER_KEY=K+"_filters";
 const validPages=["dashboard","products","hardware","suppliers","orders","purchasing","inventory","shopify","locations","backup","account"];
@@ -384,7 +397,7 @@ function vrValidWorkspace(candidate){
 
 function vrSaveCloudRecovery(reason){
   try{
-    localStorage.setItem(VR_CLOUD_RECOVERY_KEY,JSON.stringify({
+    localStorage.setItem(VR_DRAFT_KEY+"_recovery_"+Date.now(),JSON.stringify({
       savedAt:new Date().toISOString(),
       reason:String(reason||"cloud replacement"),
       revision:VR_CLOUD_REVISION,
@@ -395,12 +408,11 @@ function vrSaveCloudRecovery(reason){
 
 function vrApplyCloudWorkspace(candidate,revision,reason){
   if(!vrValidWorkspace(candidate))throw new Error("Cloud returned an invalid Vetted Resupply workspace. Local data was not replaced.");
-  vrSaveCloudRecovery(reason||"cloud pull");
+  if(VR_UNLOCKED && VR_CLOUD_DIRTY)vrSaveCloudRecovery(reason||"cloud pull");
   VR_CLOUD_APPLYING=true;
   try{
     db=candidate;
     ensureLocations();
-    localStorage.setItem(K,JSON.stringify(db));
     const n=Number(revision);
     if(Number.isInteger(n)&&n>=0)VR_CLOUD_REVISION=n;
     VR_CLOUD_DIRTY=false;
@@ -427,6 +439,7 @@ function vrSyncPayload(){
 }
 function vrBackupPayload(){return {db,page:tab,filters:pageFilters};}
 function vrScheduleSyncPush(){
+  if(!VR_UNLOCKED)return;
   if(VR_CLOUD_STATUS?.signedIn&&VR_CLOUD_STATUS?.businessId){
     if(VR_CLOUD_APPLYING)return;
     VR_CLOUD_EDIT_SEQUENCE++;
@@ -452,7 +465,7 @@ function vrScheduleSyncPush(){
   },700);
 }
 window.vrFlushCloudPush=async function(){
-  if(VR_CLOUD_PUSH_IN_FLIGHT||VR_CLOUD_CONFLICT||!VR_CLOUD_DIRTY)return;
+  if(!VR_UNLOCKED||VR_CLOUD_PUSH_IN_FLIGHT||VR_CLOUD_CONFLICT||!VR_CLOUD_DIRTY)return;
   if(VR_CLOUD_BUSY){VR_CLOUD_PUSH_TIMER=setTimeout(()=>window.vrFlushCloudPush?.(),500);return;}
   if(!Number.isInteger(VR_CLOUD_REVISION)){
     VR_SYNC_STATUS='Sync error';window.vrRefreshSyncBadge?.();
@@ -469,9 +482,11 @@ window.vrFlushCloudPush=async function(){
     const confirmed=Number(j.result?.revision);
     if(!Number.isInteger(confirmed))throw new Error('Cloud did not confirm the saved revision.');
     VR_CLOUD_REVISION=confirmed;
-    if(j.status)VR_CLOUD_STATUS=j.status;
+    if(vrIdentity(j.status)!==VR_OWNER)throw new Error("Cloud identity mismatch");
+    VR_CLOUD_STATUS=j.status;
     if(sequence===VR_CLOUD_EDIT_SEQUENCE){
       VR_CLOUD_DIRTY=false;
+      localStorage.removeItem(VR_DRAFT_KEY);
       VR_CLOUD_CONFLICT_ALERTED=false;
       VR_SYNC_STATUS='Synced';
     }else{
@@ -501,7 +516,9 @@ window.vrFlushCloudPush=async function(){
   }
 };
 function save(){
-  localStorage.setItem(K,JSON.stringify(db));
+  if(!VR_UNLOCKED)return;
+  try{vrDraft();}catch(e){VR_CLOUD_CONFLICT=true;alert('Local recovery storage failed. Export your backup before continuing.');}
+
 
   // Desktop/local-server backup only.
   if(SERVER_BACKUP_READY && location.hostname !== "app.vettedresupply.com"){
@@ -674,7 +691,6 @@ function navDragOver(e){
   const r=target.getBoundingClientRect();target.parentNode.insertBefore(dragged,e.clientX<r.left+r.width/2?target:target.nextSibling);
 }
 ensureLocations();
-save();
 
 function fget(page,key,def=""){return pageFilters?.[page]?.[key]??def}
 function fset(page,key,val){
@@ -898,6 +914,11 @@ function go(page){
   render();
 }
 function render(){
+  if(!VR_UNLOCKED){
+    $('nav').innerHTML='';
+    $('app').innerHTML='<h1>Account locked</h1><p class="muted">Sign in and verify your cloud workspace to continue. Existing local recovery files are retained.</p>'+cloudAccountCardHtml();
+    window.vrRefreshSyncBadge?.();return;
+  }
   ensureLocations();
   const pages=getNavPages();
   if(!validPages.includes(tab))tab="dashboard";
@@ -994,6 +1015,7 @@ function orderCard(o){
 
 
 function vrSupportMode(){
+  return false;
   try{
     const q=new URLSearchParams(location.search);
     return q.get('support')==='1' || localStorage.getItem('vetted_resupply_support_mode')==='1';
@@ -1012,8 +1034,8 @@ function cloudAccountCardHtml(){
       <div class="sync-simple-box">
         <h3>${signed?'Set up your business':'Create an account or sign in'}</h3>
         ${!signed?`<div class="grid"><div><label>Email</label><input id="cloud-email" type="email" autocomplete="email" placeholder="you@example.com"></div><div><label>Password</label><input id="cloud-password" type="password" autocomplete="current-password" placeholder="At least 8 characters"></div></div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px"><button class="primary" onclick="vrCloudSignUp()">Create account</button><button onclick="vrCloudSignIn()">Sign in</button><button onclick="vrCloudForgotPassword()">Forgot password</button></div>`:''}
-        ${signed?`<label style="margin-top:12px">Business name</label><input id="cloud-business-name" value="${esc(c.businessName||'')}" placeholder="Your business name"><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px"><button class="primary" onclick="vrCloudCreateBusiness()">Create my business</button>${support&&c.legacyAvailable?`<button onclick="vrCloudClaimLegacy()">Import legacy workspace</button>`:''}</div><p class="muted" style="margin-top:10px">Your business data will be backed up and synced automatically across computers signed into this account.</p>`:''}
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px"><button onclick="vrCloudSignIn()">Sign in</button><button onclick="vrCloudForgotPassword()">Forgot password</button></div>`:''}
+        ${signed?`<label style="margin-top:12px">Business name</label><input id="cloud-business-name" value="${esc(c.businessName||'')}" placeholder="Your business name"><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px"><button onclick="vrCloudSignOut()">Sign out</button>${support&&c.legacyAvailable?`<button onclick="vrCloudClaimLegacy()">Import legacy workspace</button>`:''}</div><p class="muted" style="margin-top:10px">Your business data will be backed up and synced automatically across computers signed into this account.</p>`:''}
       </div>
     `}
     ${support?`<details class="sync-advanced" style="margin-top:14px"><summary style="cursor:pointer;font-weight:800">Support & migration tools</summary><p class="muted">Internal recovery tools for Vetted Resupply support. Normal customers do not need these.</p><div class="row" style="gap:8px;flex-wrap:wrap"><button onclick="vrCloudCopySetupSql()">Copy cloud setup SQL</button><button onclick="openExternal('https://supabase.com/dashboard')">Open Supabase ↗</button></div></details>`:''}
@@ -2247,7 +2269,6 @@ window.shopifyPage=function(){
       });
     });
     (db.orders||[]).forEach(o=>o.status=o.status||"New");
-    save();
   }
   ensureV2();
 
@@ -2261,8 +2282,10 @@ window.shopifyPage=function(){
   };
   window.v2Import = function(input){
     const f=input.files&&input.files[0]; if(!f)return;
+    const importOwner=VR_OWNER;
     const r=new FileReader();
     r.onload=()=>{
+      if(!VR_UNLOCKED||VR_OWNER!==importOwner)return;
       try{
         const incoming=JSON.parse(r.result);
         if(!incoming.products||!incoming.hardware||!incoming.suppliers) throw new Error("Not a Vetted Resupply backup.");
@@ -2358,8 +2381,36 @@ window.shopifyPage=function(){
   function vrCloudField(id){return String(document.getElementById(id)?.value||'').trim();}
   window.vrCloudCopySetupSql=async function(){try{const r=await vrCloudFetch('/api/cloud/setup-sql'),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not load Cloud setup SQL');await navigator.clipboard.writeText(j.sql||'');alert('Cloud Accounts setup SQL copied. Open the SAME Supabase project you already use, paste it into SQL Editor, and click Run. This is an owner-only one-time step.');}catch(e){alert(e.message);}};
   window.vrCloudSignUp=async function(){try{const email=vrCloudField('cloud-email'),password=vrCloudField('cloud-password');const r=await vrCloudFetch('/api/cloud/signup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})}),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not create account');if(j.needsEmailConfirmation){alert('Account created. Check your email and confirm the address, then come back here and click Sign in.');}else{alert('Account created and signed in.');}await vrLoadCloudStatus();render();}catch(e){alert(e.message);}};
-  window.vrCloudSignIn=async function(){try{const email=vrCloudField('cloud-email'),password=vrCloudField('cloud-password');const r=await vrCloudFetch('/api/cloud/signin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})}),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not sign in');vrCloudStoreAccount(j.account);
-VR_CLOUD_STATUS=j.status; if(VR_CLOUD_STATUS?.businessId){window.vrStartCloudPolling?.();const p=await vrCloudFetch('/api/cloud/pull-force',{method:'POST'}),pj=await p.json();if(pj.ok&&pj.data?.db){vrApplyCloudWorkspace(pj.data.db,pj.revision,"sign-in cloud restore");}}render();alert(VR_CLOUD_STATUS?.businessId?'Signed in. Your Vetted Resupply business is connected on this computer.':'Signed in. Now move your existing workspace into this account.');}catch(e){VR_CLOUD_APPLYING=false;alert(e.message);}};
+  window.vrReconcile=async function(){
+    const r=await vrCloudFetch('/api/cloud/status?ts='+Date.now(),{cache:'no-store'}), j=await r.json();
+    if(!r.ok||!j.ok||!j.status?.signedIn)throw new Error('Session could not be verified. Sign in again.');
+    VR_CLOUD_STATUS=j.status;
+    if(!j.status.businessId){render();return;}
+    const owner=vrIdentity(j.status);
+    const p=await vrCloudFetch('/api/cloud/pull-force',{method:'POST',cache:'no-store'}), pj=await p.json();
+    if(!p.ok||!pj.ok||vrIdentity(pj.status)!==owner||!vrValidWorkspace(pj.data?.db)||!Number.isInteger(pj.revision))throw new Error('Cloud workspace could not be verified.');
+    VR_OWNER=owner; VR_DRAFT_KEY=K+'_draft_'+encodeURIComponent(owner);
+    const pending=localStorage.getItem(VR_DRAFT_KEY);
+    if(pending){
+      // Never automatically upload a previous session's unconfirmed edits.
+      const blob=new Blob([pending],{type:'application/json'}), a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download='vetted-resupply-unconfirmed-recovery.json';
+      if(!confirm('Unconfirmed local edits exist for this account. Download a recovery copy and load the cloud version? Cancel to keep the workspace locked.'))throw new Error('Recovery pending.');
+      a.click();URL.revokeObjectURL(a.href);
+      localStorage.setItem(VR_DRAFT_KEY+'_recovery_'+Date.now(),pending);localStorage.removeItem(VR_DRAFT_KEY);
+    }
+    vrApplyCloudWorkspace(pj.data.db,pj.revision,'verified initial pull');
+    VR_UNLOCKED=true; VR_SYNC_STATUS='Synced';tab='dashboard';render();window.vrStartCloudPolling();
+  }
+  window.vrCloudSignIn=async function(){
+    if(VR_AUTH_BUSY||VR_UNLOCKED)return;
+    const email=vrCloudField('cloud-email'),password=vrCloudField('cloud-password');
+    VR_AUTH_BUSY=true;
+    try{vrCloudClearTokens();const r=await vrCloudFetch('/api/cloud/signin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})}),j=await r.json();
+      if(!r.ok||!j.ok||!j.account?.accessToken)throw new Error(j.error||'Could not sign in');
+      vrCloudStoreAccount(j.account);await vrReconcile();
+    }catch(e){vrCloudClearTokens();vrLock('Locked');alert(e.message);}finally{VR_AUTH_BUSY=false;}
+  };
   window.vrCloudForgotPassword=async function(){
     try{
       const email=vrCloudField('cloud-email');
@@ -2402,11 +2453,16 @@ VR_CLOUD_STATUS=j.status; if(VR_CLOUD_STATUS?.businessId){window.vrStartCloudPol
     }catch(e){alert(e.message);}
   };
   window.vrCloudClaimLegacy=async function(){if(!confirm('Copy your current shared workspace into your Vetted Resupply Cloud account? The old workspace will be kept as a safety fallback.'))return;try{const businessName=vrCloudField('cloud-business-name')||'Vetted Leather';const r=await vrCloudFetch('/api/cloud/claim-legacy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({businessName})}),j=await r.json();if(!j.ok)throw new Error(j.error||'Migration failed');VR_CLOUD_STATUS=j.status;VR_SYNC_CONFIG={...(VR_SYNC_CONFIG||{}),enabled:false};VR_SYNC_STATUS='Synced';window.vrStartCloudPolling?.();render();alert('Migration complete. Your existing products, supplies, inventory, orders, BOMs and locations are now connected to your Vetted Resupply account. The legacy workspace was left intact as a backup.');}catch(e){alert(e.message);}};
-  window.vrCloudSignOut=async function(){if(!confirm('Sign out of Vetted Resupply Cloud on this computer? Your local data will remain here.'))return;try{const r=await vrCloudFetch('/api/cloud/signout',{method:'POST'}),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not sign out');VR_CLOUD_STATUS=j.status;render();}catch(e){alert(e.message);}};
+  window.vrCloudSignOut=async function(){
+    if(VR_AUTH_BUSY||VR_CLOUD_BUSY||VR_CLOUD_PUSH_IN_FLIGHT){alert('Wait for synchronization to finish.');return;}
+    if(VR_CLOUD_DIRTY||VR_CLOUD_CONFLICT){alert('Unconfirmed edits remain. Export a backup and resolve synchronization before signing out.');return;}
+    if(!confirm('Sign out and lock this workspace?'))return;
+    VR_AUTH_BUSY=true;vrCloudClearTokens();vrLock('Signed out');VR_AUTH_BUSY=false;
+  };
   window.vrCloudRefreshBusinesses=async function(){try{const r=await vrCloudFetch('/api/cloud/businesses'),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not load businesses');if((j.businesses||[]).length===1){await vrCloudFetch('/api/cloud/select-business',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({businessId:j.businesses[0].business_id})});await vrLoadCloudStatus();window.vrStartCloudPolling?.();const p=await vrCloudFetch('/api/cloud/pull-force',{method:'POST'}),pj=await p.json();if(pj.ok&&pj.data?.db){vrApplyCloudWorkspace(pj.data.db,pj.revision,"sign-in cloud restore");}render();}else alert('This account has '+(j.businesses||[]).length+' businesses. Business selection will be added before multi-business customer release.');}catch(e){VR_CLOUD_APPLYING=false;alert(e.message);}};
   window.vrCloudPullNow=async function(){try{if(VR_CLOUD_DIRTY&&!confirm('This device has local changes that have not been accepted by the cloud. Pulling now will replace the working copy after creating a local recovery snapshot. Continue?'))return;const r=await vrCloudFetch('/api/cloud/pull-force',{method:'POST'}),j=await r.json();if(!j.ok||!j.data?.db)throw new Error(j.error||'Cloud pull failed');vrApplyCloudWorkspace(j.data.db,j.revision,"manual cloud pull");await vrLoadCloudStatus();render();alert('Latest cloud data loaded.');}catch(e){VR_CLOUD_APPLYING=false;alert(e.message);}};
   window.vrPollCloud=async function(){
-    if(!VR_CLOUD_STATUS?.signedIn||!VR_CLOUD_STATUS?.businessId||VR_CLOUD_APPLYING||VR_CLOUD_BUSY||VR_CLOUD_DIRTY||VR_CLOUD_PUSH_IN_FLIGHT||VR_CLOUD_CONFLICT)return;
+    if(!VR_UNLOCKED||!VR_CLOUD_STATUS?.signedIn||!VR_CLOUD_STATUS?.businessId||VR_CLOUD_APPLYING||VR_CLOUD_BUSY||VR_CLOUD_DIRTY||VR_CLOUD_PUSH_IN_FLIGHT||VR_CLOUD_CONFLICT)return;
     VR_CLOUD_BUSY=true;
     const pollSequence=VR_CLOUD_EDIT_SEQUENCE;
     try{
@@ -2415,7 +2471,8 @@ VR_CLOUD_STATUS=j.status; if(VR_CLOUD_STATUS?.businessId){window.vrStartCloudPol
       if(!j.ok)throw new Error(j.error||'Cloud sync failed');
       // A user edit may have happened while the network request was pending.
       if(VR_CLOUD_DIRTY||VR_CLOUD_PUSH_IN_FLIGHT||pollSequence!==VR_CLOUD_EDIT_SEQUENCE)return;
-      if(j.status)VR_CLOUD_STATUS=j.status;
+      if(vrIdentity(j.status)!==VR_OWNER){vrCloudClearTokens();vrLock('Session changed');return;}
+      VR_CLOUD_STATUS=j.status;
       const incomingRevision=Number(j.revision);
       if(j.changed&&j.data?.db&&Number.isInteger(incomingRevision)&&(VR_CLOUD_REVISION===null||incomingRevision>VR_CLOUD_REVISION)){
         vrApplyCloudWorkspace(j.data.db,incomingRevision,"automatic cloud sync");
@@ -2431,6 +2488,7 @@ VR_CLOUD_STATUS=j.status; if(VR_CLOUD_STATUS?.businessId){window.vrStartCloudPol
       VR_SYNC_STATUS='Sync error';
       window.vrRefreshSyncBadge?.();
       console.warn('Cloud poll failed:',e);
+      vrCloudClearTokens();vrLock('Cloud verification failed');
     }finally{
       VR_CLOUD_BUSY=false;
     }
@@ -2579,6 +2637,9 @@ if(location.hostname === "app.vettedresupply.com") return;
     try{const r=await fetch('/api/update/install',{method:'POST'}),j=await r.json();if(!j.ok)throw new Error(j.error||'Could not start update');}catch(e){alert(e.message);}
   };
   window.v2Backup=async function(){
+    if(!VR_UNLOCKED)return;
+    $('app').innerHTML='<h1>Backup & Data</h1><div class="card"><p>Export your current working data before recovery or account changes.</p><button onclick="v2Export()">Export backup</button></div>';return;
+
     $("app").innerHTML=`<h1>Backup & Data</h1>
       <p class="muted">Your working database is stored outside the App folder and is preserved through updates. Vetted Resupply also keeps automatic restore points.</p>
       <div class="card">
@@ -2642,35 +2703,17 @@ if(location.hostname === "app.vettedresupply.com") return;
     }
   }catch(_){}
 }
+// Hosted security candidate: existing accounts only. Legacy migration and new
+// business creation require a separately reviewed flow.
+for(const name of ['vrCloudSignUp','vrCloudCreateBusiness','vrCloudClaimLegacy','vrCloudRefreshBusinesses'])window[name]=()=>alert('This action is temporarily unavailable in the security test build.');
+window.vrPollSharedWorkspace=async()=>{};window.vrStartSyncPolling=()=>{};
+window.vrCloudPullNow=async()=>{if(!VR_UNLOCKED)return;if(VR_CLOUD_DIRTY||VR_CLOUD_CONFLICT){alert('Unconfirmed edits remain. Export a backup before recovery.');return;}await window.vrPollCloud();};
 (async()=>{
-  await restorePermanentBackupIfNeeded();
-  SERVER_BACKUP_READY=true;
-  ensureLocations();
-  // Initialization is not a user edit. Never push local data before cloud reconciliation.
-  tab=validPages.includes(localStorage.getItem(PAGE_KEY))?localStorage.getItem(PAGE_KEY):"dashboard";
-
-  // Live sync is optional. A cloud/configuration failure must never prevent the
-  // normal Vetted Resupply interface from loading.
-  try{
-    // Store the pre-sync working copy separately, including the phone's unsynced edits.
-    try{
-      const preSyncKey=K+'_pre_sync_20261014';
-      if(!localStorage.getItem(preSyncKey))
-        localStorage.setItem(preSyncKey,JSON.stringify({savedAt:new Date().toISOString(),db}));
-    }catch(e){console.warn('Could not save pre-sync snapshot:',e);}
-    await window.vrLoadSyncConfig?.();
-    await window.vrLoadCloudStatus?.();
-    if(VR_CLOUD_STATUS?.signedIn&&VR_CLOUD_STATUS?.businessId) await window.vrPollCloud?.();
-    else if(VR_SYNC_CONFIG?.enabled&&VR_SYNC_CONFIG?.configured) await window.vrPollSharedWorkspace?.();
-  }catch(e){
-    console.warn("Cloud/live sync startup skipped:",e);
-    VR_SYNC_STATUS="Sync error";
-  }
-
-  render();
-  try{setTimeout(()=>window.vrCloudCompletePasswordReset?.(),350);}catch(_){}
-
-  try{window.vrStartCloudPolling?.(); if(!VR_CLOUD_STATUS?.businessId)window.vrStartSyncPolling?.();}catch(e){console.warn("Sync polling unavailable:",e);}
+  render();VR_AUTH_BUSY=true;
+  try{if(localStorage.getItem(VR_CLOUD_ACCESS_TOKEN_KEY))await vrReconcile();}
+  catch(e){vrCloudClearTokens();vrLock('Sign in required');}
+  finally{VR_AUTH_BUSY=false;}
+  try{window.vrCloudCompletePasswordReset?.();}catch(_){}
 })();
 
 
